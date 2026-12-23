@@ -453,6 +453,15 @@ const admissionLocked = (st: any) =>
    st?.semesterNum == 1 && !!st?.admissionStatus
    && (st.admissionStatus !== 'ACCEPTED' || !((Number(st.accountNet) || 0) <= 0 || st.flagPardon));
 
+// Temporary rule: course registration and results are open to first-year
+// students (semesters 1 and 2) only. Applies to student tokens (groupId 1)
+// acting in the portal; staff/admin requests are unaffected. Mirrors
+// firstYearOnlyLocked in the frontend's utils/admission.ts -- remove both
+// to lift it.
+const FIRST_YEAR_ONLY_MESSAGE = 'Course registration and results are currently open to first-year students only.';
+const firstYearOnlyLocked = (req: any, st: any) =>
+   Number(req.groupId) === 1 && !!st && !(st.semesterNum == 1 || st.semesterNum == 2);
+
 // Admission notice SMS from the letter's smsTemplate (the admission letter
 // form lists the same ::tokens). ::login is the new account's username +
 // password, or a pointer to the existing login -- appended when the
@@ -1407,10 +1416,11 @@ export default class AisController {
                   { indexno: paramStr(req.params.id) }
                ]
             },
-            select: { indexno: true, fname: true, mname: true, lname: true, id: true, gender: true, entryDate: true, exitDate: true, program: { select: { longName: true, shortName: true, stype: true, category: true } } }
+            select: { indexno: true, fname: true, mname: true, lname: true, id: true, gender: true, entryDate: true, exitDate: true, semesterNum: true, program: { select: { longName: true, shortName: true, stype: true, category: true } } }
          });
 
          if (!st) throw ("No index number generated")
+         if (firstYearOnlyLocked(req, st)) return res.status(403).json({ message: FIRST_YEAR_ONLY_MESSAGE });
          const resp = await ais.assessment.findMany({
             where: {
                indexno: st?.indexno,
@@ -2966,6 +2976,7 @@ export default class AisController {
 
          // Get Normal Courses with/without Majors
          if (!student) return res.status(404).json({ message: 'Student not found.' });
+         if (firstYearOnlyLocked(req, student)) return res.status(403).json({ message: FIRST_YEAR_ONLY_MESSAGE });
          const mounts = await curriculumRows(ais, student, student.semesterNum);
          const maincourses = [...new Set(mounts.map((r: any) => r.courseId))].map((code: any) => selectCurriculum(mounts, code, student.majorId));
          // Meta & Instructions
@@ -3097,6 +3108,7 @@ export default class AisController {
          // just the one default session.
          const st: any = await ais.student.findFirst({ include: { program: { select: { hasMajor: true } } }, where: { indexno: courses[0].indexno } })
          if (!st) return res.status(404).json({ message: "Student record not found for this index number. Please contact the Registry." });
+         if (firstYearOnlyLocked(req, st)) return res.status(403).json({ message: FIRST_YEAR_ONLY_MESSAGE });
          if (admissionLocked(st)) return res.status(403).json({ message: st.admissionStatus === 'ACCEPTED' ? "Please pay your fees before registering courses." : "Please accept your admission offer on the student portal before registering courses." });
          const session: any = await ais.session.findFirst({ where: { default: true } })
          if (!session) return res.status(400).json({ message: "No active registration session found. Please contact the registry." });
@@ -3197,6 +3209,7 @@ export default class AisController {
          const resitcourses = courses.filter((row: any) => row.type == 'R')
          const maincourses = courses.filter((row: any) => row.type != 'R')
          const student = await ais.student.findUnique({ where: { indexno } });
+         if (firstYearOnlyLocked(req, student)) return res.status(403).json({ message: FIRST_YEAR_ONLY_MESSAGE });
          for (const sessionId of [...new Set(maincourses.map((c: any) => c.sessionId))]) {
             if (typeof sessionId !== 'string' || !sessionId) throw new CurriculumSchemeError('Registration semester is required.');
             data.push(...await registrationCourses(ais, student, maincourses.filter((c: any) => c.sessionId === sessionId), sessionId, false));
@@ -3239,6 +3252,10 @@ export default class AisController {
          // if(data?.length){
 
          // }
+         if (Number((req as any).groupId) === 1) {
+            const st = await ais.student.findFirst({ where: { indexno: paramStr(req.params.indexno) }, select: { semesterNum: true } });
+            if (firstYearOnlyLocked(req, st)) return res.status(403).json({ message: FIRST_YEAR_ONLY_MESSAGE });
+         }
          // Delete Courses Registration
          const resp = await ais.assessment.deleteMany({
             where: {
@@ -5291,10 +5308,11 @@ export default class AisController {
                semesterNum = +semesterNum;
                const raw = String(examScore ?? '').trim();
                const max = examMaxOf(row.schemeId);
-               examScore = raw === '' ? null : Number(raw);
-               if (examScore != null && Number.isNaN(examScore)) errors.push({ indexno, reason: `exam score "${raw}" is not a number` });
-               else if (examScore != null && examScore < 0) errors.push({ indexno, reason: `exam score ${examScore} is below 0` });
-               else if (examScore != null && examScore > max) errors.push({ indexno, reason: `exam score ${examScore} exceeds the maximum of ${max}` });
+               const parsed = raw === '' ? null : Number(raw);
+               if (parsed != null && Number.isNaN(parsed)) errors.push({ indexno, reason: `exam score "${raw}" is not a number` });
+               else if (parsed != null && parsed < 0) errors.push({ indexno, reason: `exam score ${parsed} is below 0` });
+               else if (parsed != null && parsed > max) errors.push({ indexno, reason: `exam score ${parsed} exceeds the maximum of ${max}` });
+               examScore = parsed == null ? null : Math.round(parsed);
 
                meta.push({ indexno, courseId, semesterNum, scoreType: type, scoreExam: examScore })
             })
@@ -5403,7 +5421,11 @@ export default class AisController {
                   select: { courseId: true, semesterNum: true, indexno: true, type: true },
                });
                const foundKeys = new Set(existing.map((a: any) => `${a.courseId}|${a.semesterNum}|${a.indexno}|${a.type}`));
-               resp.meta = meta.map((r: any) => ({ ...r, studentExists: foundKeys.has(`${r.courseId}|${Number(r.semesterNum)}|${r.indexno?.trim()}|${r.scoreType}`) }));
+               resp.meta = meta.map((r: any) => ({
+                  ...r,
+                  scoreExam: r.scoreExam == null || r.scoreExam === '' ? r.scoreExam : Math.round(Number(r.scoreExam)),
+                  studentExists: foundKeys.has(`${r.courseId}|${Number(r.semesterNum)}|${r.indexno?.trim()}|${r.scoreType}`),
+               }));
             }
             return res.status(200).json(resp)
          } else {
@@ -5486,10 +5508,11 @@ export default class AisController {
                         // Log Existing Data
                         await tx.log.create({ data: { action: `EXAM_SCORE`, user: req.userId, student: r.indexno.trim(), meta: as } });
                         // Update Exam + Total Score
-                        const totalScore = (as.classScore ?? 0) + (r.scoreExam ?? 0);
+                        const examScore = Math.round(Number(r.scoreExam));
+                        const totalScore = (as.classScore ?? 0) + examScore;
                         return await tx.assessment.update({
                            where: { id: as.id },
-                           data: { examScore: r.scoreExam, totalScore },
+                           data: { examScore, totalScore },
                         })
                      } catch (recordError: any) {
                         if (recordError instanceof BacklogRecordError) throw recordError;
@@ -5553,7 +5576,7 @@ export default class AisController {
                const courseId = req.body[`${i}_courseId`];
                const semesterNum = req.body[`${i}_semesterNum`];
                const scoreType = req.body[`${i}_scoreType`];
-               const scoreExam = req.body[`${i}_scoreExam`] != '' ? parseFloat(req.body[`${i}_scoreExam`]) : null;
+               const scoreExam = req.body[`${i}_scoreExam`] != '' ? Math.round(parseFloat(req.body[`${i}_scoreExam`])) : null;
                meta.push({ indexno, courseId, semesterNum: Number(semesterNum), scoreType, scoreExam })
             }
 
