@@ -77,7 +77,13 @@ function accessPeople(users) {
 // scoreC / scoreB) -- an older entry with no breakdown keeps its class
 // score -- and Total is Class + Exam. A legacy row with neither class nor
 // exam keeps whatever total it was given.
-const scoreNum = (v) => (v === '' || v == null || Number.isNaN(parseFloat(v)) ? null : parseFloat(v));
+const wholeScore = (v) => {
+    if (v === '' || v == null)
+        return null;
+    const n = parseFloat(v);
+    return Number.isNaN(n) ? null : Math.round(n);
+};
+const scoreNum = wholeScore;
 function backlogScores(raw) {
     const scoreQuiz = scoreNum(raw.quiz), scoreMidsem = scoreNum(raw.midsem), scoreAssignment = scoreNum(raw.assignment);
     const parts = [scoreQuiz, scoreMidsem, scoreAssignment];
@@ -4644,9 +4650,9 @@ class AisController {
                     const { sessionId, courseId } = sheet;
                     resp = yield Promise.all(data === null || data === void 0 ? void 0 : data.map((row) => __awaiter(this, void 0, void 0, function* () {
                         const { indexno, quiz, assignment, midsem } = row;
-                        const scoreA = quiz !== '' && quiz != null ? parseFloat(quiz) : null;
-                        const scoreB = assignment !== '' && assignment != null ? parseFloat(assignment) : null;
-                        const scoreC = midsem !== '' && midsem != null ? parseFloat(midsem) : null;
+                        const scoreA = wholeScore(quiz);
+                        const scoreB = wholeScore(assignment);
+                        const scoreC = wholeScore(midsem);
                         // Class score is always the sum of Quiz/Assignment/Midsem — same
                         // rule as the manual capture form (saveSheet). Never trust a
                         // pre-computed class/total column from the uploaded file.
@@ -4656,7 +4662,7 @@ class AisController {
                             // Exam score isn't part of this upload — total is recomputed
                             // from the new class score plus whatever exam score already
                             // exists on the record, left untouched here.
-                            const totalScore = classScore + (isExist.examScore || 0);
+                            const totalScore = classScore + Math.round(Number(isExist.examScore || 0));
                             return yield ais.assessment.update({ where: { id: isExist === null || isExist === void 0 ? void 0 : isExist.id }, data: { scoreA, scoreB, scoreC, classScore, totalScore } });
                         }
                         return null;
@@ -4692,16 +4698,15 @@ class AisController {
                 const courseId = data[`cid`];
                 const sessionId = data[`sid`];
                 for (let i = 0; i < count; i++) {
-                    const scoreA = data[`${i}_scorea`] ? parseFloat(data[`${i}_scorea`]) : null;
-                    const scoreB = data[`${i}_scoreb`] ? parseFloat(data[`${i}_scoreb`]) : null;
-                    const scoreC = data[`${i}_scorec`] ? parseFloat(data[`${i}_scorec`]) : null;
+                    const scoreA = wholeScore(data[`${i}_scorea`]);
+                    const scoreB = wholeScore(data[`${i}_scoreb`]);
+                    const scoreC = wholeScore(data[`${i}_scorec`]);
                     // Class score capture (Quiz/Assignment/Midsem) is now the sole source of
                     // classScore -- it's always their sum, not a separately-entered value.
                     // The old truthy-AND chain here broke on a genuine 0 in any component
                     // (falsy), silently falling back to the unrelated manual _class field.
                     const classScore = (scoreA !== null && scoreA !== void 0 ? scoreA : 0) + (scoreB !== null && scoreB !== void 0 ? scoreB : 0) + (scoreC !== null && scoreC !== void 0 ? scoreC : 0);
-                    let examScore = parseFloat(data[`${i}_exam`]);
-                    examScore = !isNaN(examScore) ? examScore : null;
+                    let examScore = wholeScore(data[`${i}_exam`]);
                     let totalScore = classScore + examScore;
                     totalScore = !isNaN(totalScore) ? totalScore : null;
                     const indexno = data[`${i}_idx`];
@@ -5179,7 +5184,7 @@ class AisController {
                             let data = [];
                             if (type == 'ASSESSMENT') { // BACKLOG ASSESSMENT
                                 data = yield Promise.all(meta.map((r) => __awaiter(this, void 0, void 0, function* () {
-                                    var _a, _b, _c, _d, _e;
+                                    var _a, _b;
                                     try {
                                         const as = yield tx.assessment.findFirst({ where: { sessionId, courseId: r.courseId, indexno: r.indexno.trim() } });
                                         const cs = yield tx.course.findUnique({ where: { id: r.courseId } });
@@ -5187,19 +5192,19 @@ class AisController {
                                         yield tx.log.create({ data: { action: `BACKLOG_${type}`, user: req.userId, student: r.indexno.trim(), meta: as } });
                                         // Quiz / Midsem / Assignment (scoreA / scoreC / scoreB). Older
                                         // backlogs without the breakdown leave existing values alone.
-                                        const parts = 'scoreQuiz' in r ? { scoreA: (_a = r.scoreQuiz) !== null && _a !== void 0 ? _a : null, scoreB: (_b = r.scoreAssignment) !== null && _b !== void 0 ? _b : null, scoreC: (_c = r.scoreMidsem) !== null && _c !== void 0 ? _c : null } : {};
+                                        const parts = 'scoreQuiz' in r ? { scoreA: wholeScore(r.scoreQuiz), scoreB: wholeScore(r.scoreAssignment), scoreC: wholeScore(r.scoreMidsem) } : {};
                                         // Upsert New Data
                                         return yield tx.assessment.upsert({
                                             where: {
-                                                id: (_d = as === null || as === void 0 ? void 0 : as.id) !== null && _d !== void 0 ? _d : ''
+                                                id: (_a = as === null || as === void 0 ? void 0 : as.id) !== null && _a !== void 0 ? _a : ''
                                             },
-                                            create: Object.assign(Object.assign({ indexno: r.indexno.trim(), courseId: r.courseId, semesterNum: Number(r.semesterNum) }, parts), { classScore: r.scoreClass, examScore: r.scoreExam, totalScore: r.scoreTotal, type: r.scoreType, status: true, credit: cs === null || cs === void 0 ? void 0 : cs.creditHour, sessionId,
+                                            create: Object.assign(Object.assign({ indexno: r.indexno.trim(), courseId: r.courseId, semesterNum: Number(r.semesterNum) }, parts), { classScore: wholeScore(r.scoreClass), examScore: wholeScore(r.scoreExam), totalScore: wholeScore(r.scoreTotal), type: r.scoreType, status: true, credit: cs === null || cs === void 0 ? void 0 : cs.creditHour, sessionId,
                                                 schemeId }),
-                                            update: Object.assign(Object.assign({ semesterNum: Number(r.semesterNum) }, parts), { classScore: r.scoreClass, examScore: r.scoreExam, totalScore: r.scoreTotal, type: r.scoreType, credit: cs === null || cs === void 0 ? void 0 : cs.creditHour, schemeId }),
+                                            update: Object.assign(Object.assign({ semesterNum: Number(r.semesterNum) }, parts), { classScore: wholeScore(r.scoreClass), examScore: wholeScore(r.scoreExam), totalScore: wholeScore(r.scoreTotal), type: r.scoreType, credit: cs === null || cs === void 0 ? void 0 : cs.creditHour, schemeId }),
                                         });
                                     }
                                     catch (recordError) {
-                                        throw new BacklogRecordError((_e = r.indexno) === null || _e === void 0 ? void 0 : _e.trim(), (0, helper_1.friendlyDbError)(recordError));
+                                        throw new BacklogRecordError((_b = r.indexno) === null || _b === void 0 ? void 0 : _b.trim(), (0, helper_1.friendlyDbError)(recordError));
                                     }
                                 })));
                             }
@@ -5563,7 +5568,7 @@ class AisController {
                                     yield tx.log.create({ data: { action: `EXAM_SCORE`, user: req.userId, student: r.indexno.trim(), meta: as } });
                                     // Update Exam + Total Score
                                     const examScore = Math.round(Number(r.scoreExam));
-                                    const totalScore = ((_b = as.classScore) !== null && _b !== void 0 ? _b : 0) + examScore;
+                                    const totalScore = Math.round(Number((_b = as.classScore) !== null && _b !== void 0 ? _b : 0)) + examScore;
                                     return yield tx.assessment.update({
                                         where: { id: as.id },
                                         data: { examScore, totalScore },
@@ -5635,7 +5640,7 @@ class AisController {
                         const courseId = req.body[`${i}_courseId`];
                         const semesterNum = req.body[`${i}_semesterNum`];
                         const scoreType = req.body[`${i}_scoreType`];
-                        const scoreExam = req.body[`${i}_scoreExam`] != '' ? Math.round(parseFloat(req.body[`${i}_scoreExam`])) : null;
+                        const scoreExam = wholeScore(req.body[`${i}_scoreExam`]);
                         meta.push({ indexno, courseId, semesterNum: Number(semesterNum), scoreType, scoreExam });
                     }
                 const overMax = meta.filter((r) => r.scoreExam != null && r.scoreExam > EXAM_SCORE_MAX);
@@ -6089,7 +6094,7 @@ class AisController {
                 let ids = [];
                 let scored = [];
                 for (let i = 0; i < count; i++) {
-                    const totalScore = data[`${i}_totalScore`] ? parseFloat(data[`${i}_totalScore`]) : null;
+                    const totalScore = wholeScore(data[`${i}_totalScore`]);
                     const id = data[`${i}_id`];
                     ids.push(id);
                     mounts.push({
